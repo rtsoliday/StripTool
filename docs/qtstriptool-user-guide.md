@@ -76,7 +76,10 @@ brings it to the front.
    **Modify** warns and leaves the curve unchanged.
 2. Set Plot, Linear or Log 10 scale, precision, minimum, maximum, and color.
 3. Select **Modify**, or press Return in that row's Name, Minimum, or Maximum
-   field, to apply row edits. **Remove** frees the row and stops its acquisition.
+   field, to apply row edits. The Plot box and the scale selector of an active
+   curve are the exceptions: they apply at once, without **Modify**. A hidden
+   curve keeps acquiring, and Log 10 is refused while an applied manual limit is
+   zero or negative. **Remove** frees the row and stops its acquisition.
 4. Use the Timing tab to set history length, bounded sample count, the local
    `CPU_Usage` sampling interval, and the independent display-refresh interval.
 5. Use Appearance for the graph title, graph colors, grid density, colored Y

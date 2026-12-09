@@ -309,7 +309,8 @@ UI_TESTS = mainWindowHasStableScaffold controlsWindowEditsTheSharedModel \
            lostMouseReleaseCannotContinueDragging \
            lightAnnotationTextRemainsReadable \
            metadataRefreshPreservesPendingCurveEdits reopeningControlsPreservesPendingEdits \
-           removingCurvePreservesOtherPendingEdits \
+           removingCurvePreservesOtherPendingEdits plotCheckboxHidesCurveWithoutModify \
+           scaleSelectorAppliesWithoutModify \
            legendSelectionChangesCursorCurve plotMouseButtonsSelectMovePanAndShowCommands \
            middleDragKeepsLiveViewStableUntilRelease \
            removingCurveRemapsAnnotationSelection middleDragStopsAtPlotEdge \

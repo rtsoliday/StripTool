@@ -198,6 +198,36 @@ QWidget* ControlsWindow::createCurvePage() {
     connect(row.minimum, &QLineEdit::returnPressed, row.modify, &QPushButton::click);
     connect(row.maximum, &QLineEdit::returnPressed, row.modify, &QPushButton::click);
     connect(row.remove, &QPushButton::clicked, this, [this, i] { removeCurve(i); });
+    // As in the Motif dialog, the Plot box and the scale selector change an
+    // active curve at once; the row's other edits still wait for Modify. On an
+    // empty row both are part of the draft that Modify applies.
+    connect(row.plotted, &QCheckBox::toggled, this, [this, i](bool checked) {
+      auto& curve = model_->curves[i];
+      if (loading_ || !curve.nameSet || curve.plotted == checked) return;
+      curve.plotted = checked;
+      emit modelChanged();
+    });
+    connect(row.scale, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this, i](int index) {
+      auto& curve = model_->curves[i];
+      const auto scale = static_cast<ScaleMode>(index);
+      if (loading_ || !curve.nameSet || curve.scale == scale) return;
+      // Modify applies the same rule to limits still being edited.
+      if (scale == ScaleMode::Log10 &&
+          ((curve.minimumSet && curve.minimum <= 0.0) ||
+           (curve.maximumSet && curve.maximum <= 0.0))) {
+        const bool wasLoading = loading_;
+        loading_ = true;
+        curveRows_[i].scale->setCurrentIndex(static_cast<int>(curve.scale));
+        loading_ = wasLoading;
+        QMessageBox::warning(this, tr("Invalid Logarithmic Limit"),
+                             tr("Manual logarithmic limits must be positive. Apply "
+                                "positive limits with Modify, then select Log 10."));
+        return;
+      }
+      curve.scale = scale;
+      emit modelChanged();
+    });
     connect(row.color, &QPushButton::clicked, this,
             [this, i] { chooseColor(model_->colors.curves[i], curveRows_[i].color); });
     connect(row.precision, qOverload<int>(&QSpinBox::valueChanged), this,

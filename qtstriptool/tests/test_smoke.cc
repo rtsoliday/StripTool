@@ -1212,6 +1212,89 @@ private slots:
     QCOMPARE(model.curves[1].name, std::string("draft:pv"));
     QCOMPARE(model.curves[1].minimum, 2.5);
   }
+  void plotCheckboxHidesCurveWithoutModify() {
+    // Unchecking Plot must hide the curve at once, as in the Motif dialog,
+    // without applying the row's other pending edits or reconnecting.
+    auto model = striptool::makeDefaultModel();
+    model.curves[0].name = "toggle:pv";
+    model.curves[0].nameSet = true;
+    striptool::MainWindow window(model);
+    auto* controls = window.controlsWindow();
+    QSignalSpy acquisition(controls,
+                           &striptool::ControlsWindow::acquisitionConfigurationChanged);
+    auto* plotted = controls->findChild<QCheckBox*>(QStringLiteral("curvePlotted0"));
+    auto* pendingMinimum = controls->findChild<QLineEdit*>(QStringLiteral("curveMinimum0"));
+    QVERIFY(plotted->isChecked());
+    pendingMinimum->setText(QStringLiteral("2.5"));
+    plotted->click();
+    QVERIFY(!window.model().curves[0].plotted);
+    QVERIFY(!window.plotWidget()->model().curves[0].plotted);
+    QVERIFY(!window.model().curves[0].minimumSet);
+    QCOMPARE(pendingMinimum->text(), QStringLiteral("2.5"));
+    QCOMPARE(acquisition.count(), 0);
+    plotted->click();
+    QVERIFY(window.plotWidget()->model().curves[0].plotted);
+    QCOMPARE(acquisition.count(), 0);
+
+    // On an empty row the box is a draft that Modify applies with the name.
+    auto* draftPlotted = controls->findChild<QCheckBox*>(QStringLiteral("curvePlotted1"));
+    draftPlotted->click();
+    QVERIFY(!window.model().curves[1].nameSet);
+    controls->findChild<QLineEdit*>(QStringLiteral("curveName1"))
+        ->setText(QStringLiteral("hidden:pv"));
+    controls->findChild<QPushButton*>(QStringLiteral("curveModify1"))->click();
+    QVERIFY(window.plotWidget()->model().curves[1].nameSet);
+    QVERIFY(!window.plotWidget()->model().curves[1].plotted);
+  }
+  void scaleSelectorAppliesWithoutModify() {
+    // Like Plot, the scale selector changes an active curve at once and
+    // leaves the row's other pending edits for Modify.
+    auto model = striptool::makeDefaultModel();
+    model.curves[0].name = "scale:pv";
+    model.curves[0].nameSet = true;
+    model.curves[1].name = "zero:pv";
+    model.curves[1].nameSet = true;
+    model.curves[1].minimum = 0.0;
+    model.curves[1].minimumSet = true;
+    striptool::MainWindow window(model);
+    auto* controls = window.controlsWindow();
+    QSignalSpy acquisition(controls,
+                           &striptool::ControlsWindow::acquisitionConfigurationChanged);
+    auto* scale = controls->findChild<QComboBox*>(QStringLiteral("curveScale0"));
+    auto* pendingMinimum = controls->findChild<QLineEdit*>(QStringLiteral("curveMinimum0"));
+    pendingMinimum->setText(QStringLiteral("2.5"));
+    scale->setCurrentIndex(1);
+    QCOMPARE(window.plotWidget()->model().curves[0].scale, striptool::ScaleMode::Log10);
+    QVERIFY(!window.model().curves[0].minimumSet);
+    QCOMPARE(pendingMinimum->text(), QStringLiteral("2.5"));
+    scale->setCurrentIndex(0);
+    QCOMPARE(window.plotWidget()->model().curves[0].scale, striptool::ScaleMode::Linear);
+    QCOMPARE(acquisition.count(), 0);
+
+    // An applied manual limit that is not positive keeps the curve linear.
+    auto* zeroScale = controls->findChild<QComboBox*>(QStringLiteral("curveScale1"));
+    QString warning;
+    QTimer::singleShot(0, controls, [&warning] {
+      if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+        warning = box->windowTitle();
+        box->accept();
+      }
+    });
+    zeroScale->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    QCOMPARE(warning, QStringLiteral("Invalid Logarithmic Limit"));
+    QCOMPARE(zeroScale->currentIndex(), 0);
+    QCOMPARE(window.plotWidget()->model().curves[1].scale, striptool::ScaleMode::Linear);
+
+    // On an empty row the selector is a draft that Modify applies.
+    controls->findChild<QComboBox*>(QStringLiteral("curveScale2"))->setCurrentIndex(1);
+    QVERIFY(!window.model().curves[2].nameSet);
+    QCOMPARE(window.model().curves[2].scale, striptool::ScaleMode::Linear);
+    controls->findChild<QLineEdit*>(QStringLiteral("curveName2"))
+        ->setText(QStringLiteral("log:pv"));
+    controls->findChild<QPushButton*>(QStringLiteral("curveModify2"))->click();
+    QCOMPARE(window.plotWidget()->model().curves[2].scale, striptool::ScaleMode::Log10);
+  }
   void mainAndControlWindowsShareOneModel() {
     striptool::MainWindow window;
     auto* controls = window.controlsWindow();
