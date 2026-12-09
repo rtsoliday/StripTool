@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QDateTimeEdit>
 #include <QDialogButtonBox>
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QVBoxLayout>
 
@@ -11,6 +12,8 @@ namespace striptool {
 HistoryDialog::HistoryDialog(QWidget* parent) : QDialog(parent) {
   setObjectName(QStringLiteral("historyDialog"));
   setWindowTitle(tr("Historical Time Range"));
+  // Leave room on both sides of the centered title for native window controls.
+  setMinimumWidth(qMax(360, fontMetrics().horizontalAdvance(windowTitle()) + 200));
   auto* layout = new QVBoxLayout(this);
   auto* form = new QFormLayout;
   from_ = new QDateTimeEdit(this);
