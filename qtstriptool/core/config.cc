@@ -108,8 +108,10 @@ bool checkLength(const std::string& value, std::size_t maximum) {
 
 // Name and Units values are single whitespace-delimited words.
 bool isWord(const std::string& value, std::size_t maximum) {
-  return !value.empty() && value.find_first_of(" \t\r\n") == std::string::npos &&
-         checkLength(value, maximum);
+  return !value.empty() && checkLength(value, maximum) &&
+         std::none_of(value.begin(), value.end(), [](unsigned char c) {
+           return c <= 0x20 || c == 0x7f;
+         });
 }
 
 std::vector<std::string> components(const std::string& key) {
@@ -273,7 +275,7 @@ ConfigResult parseCurrent(const std::vector<std::string>& lines,
         // channel supplies its units again.
         const std::string word = trim(value);
         if (!word.empty() && word.find_first_of(" \t\r\n") == std::string::npos) {
-          valid = checkLength(word, kMaximumUnitsLength);
+          valid = isWord(word, kMaximumUnitsLength);
           if (valid) { curve.units = word; curve.unitsSet = true; }
         }
       } else if (parts[3] == "Comment") {
@@ -411,13 +413,8 @@ bool writeConfiguration(std::ostream& destination, const StripToolModel& model,
     return false;
   }
   for (const auto& curve : model.curves) {
-    if ((curve.nameSet && (curve.name.empty() ||
-                           curve.name.find_first_of(" \t\r\n") != std::string::npos ||
-                           !checkLength(curve.name, kMaximumCurveNameLength))) ||
-        (curve.unitsSet &&
-         (curve.units.empty() ||
-          curve.units.find_first_of(" \t\r\n") != std::string::npos ||
-          !checkLength(curve.units, kMaximumUnitsLength))) ||
+    if ((curve.nameSet && !isWord(curve.name, kMaximumCurveNameLength)) ||
+        (curve.unitsSet && !isWord(curve.units, kMaximumUnitsLength)) ||
         (curve.commentSet && !checkLength(curve.comment, kMaximumCommentLength)) ||
         curve.precision < 0 || curve.precision > 20 ||
         !std::isfinite(curve.minimum) || !std::isfinite(curve.maximum)) {

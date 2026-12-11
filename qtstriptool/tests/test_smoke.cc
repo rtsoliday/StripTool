@@ -233,6 +233,45 @@ private:
 class SmokeTests final : public QObject {
   Q_OBJECT
 private slots:
+  void queuedReconnectKeepsGapBeforeNewReading() {
+    using Access = striptool::ChannelAccessProviderTestAccess;
+    using striptool::ConnectionState;
+    striptool::ChannelAccessProvider provider;
+    striptool::AcquisitionManager acquisition(&provider);
+    const auto id = acquisition.addChannel(QStringLiteral("QTST:QUEUED:RECONNECT"));
+    // Deliver the whole outage in one GUI event, after the new reading.
+    Access::connection(provider, id, ConnectionState::Connected);
+    Access::sample(provider, id, 1);
+    Access::connection(provider, id, ConnectionState::Disconnected);
+    Access::connection(provider, id, ConnectionState::Connected);
+    Access::sample(provider, id, 2);
+    const auto beforeDrain = std::chrono::system_clock::now();
+    QTest::qSleep(2);
+    QTRY_COMPARE(acquisition.buffer(id)->size(), std::size_t{3});
+    const auto samples = acquisition.buffer(id)->samples();
+    QVERIFY(!samples[1].plotable);
+    QVERIFY(samples[1].timestamp <= beforeDrain);
+    QVERIFY(samples[0].timestamp <= samples[1].timestamp);
+    QVERIFY(samples[1].timestamp <= samples[2].timestamp);
+    QCOMPARE(samples[2].value, 2.0);
+  }
+  void overflowDoesNotReplayPreDisconnectValue() {
+    using Access = striptool::ChannelAccessProviderTestAccess;
+    using striptool::ConnectionState;
+    striptool::ChannelAccessProvider provider;
+    striptool::AcquisitionManager acquisition(&provider);
+    const auto id = acquisition.addChannel(QStringLiteral("QTST:OVERFLOW:RECONNECT"));
+    Access::connection(provider, id, ConnectionState::Connected);
+    for (std::size_t i = 0; i <= provider.kMaximumPendingUpdates; ++i)
+      Access::sample(provider, id, double(i));
+    Access::connection(provider, id, ConnectionState::Disconnected);
+    Access::connection(provider, id, ConnectionState::Connected);
+    QTRY_VERIFY(!acquisition.buffer(id)->empty());
+    QVERIFY(!acquisition.buffer(id)->latest()->plotable);
+    Access::sample(provider, id, 42);
+    QTRY_VERIFY(acquisition.buffer(id)->latest()->plotable);
+    QCOMPARE(acquisition.buffer(id)->latest()->value, 42.0);
+  }
   void caInboxPreservesOrderedSamples() {
     striptool::ChannelAccessProvider provider;
     striptool::AcquisitionManager acquisition(&provider);
@@ -876,6 +915,11 @@ private slots:
     }
     const QString longest = QStringLiteral("test:longest:") + QString(50, QLatin1Char('x'));
     QCOMPARE(longest.toUtf8().size(), int(striptool::kMaximumCurveNameLength));
+    row->setText(QStringLiteral("bad") + QChar(0) + QStringLiteral("pv"));
+    applyRow();
+    QCOMPARE(title, QStringLiteral("Invalid Curve Name"));
+    QCOMPARE(model.curves[0].name, std::string("test:kept"));
+    QCOMPARE(changed.count(), 0);
     row->selectAll();
     QTest::keyClicks(row, longest);
     applyRow();
@@ -1381,6 +1425,54 @@ private slots:
     QCOMPARE(window.controlsWindow()->findChild<QLabel*>(QStringLiteral("curveStatus0"))->text(),
              QStringLiteral("Offline"));
   }
+  void reloadingSameChannelRestoresDiscoveredMetadata() {
+    auto model = striptool::makeDefaultModel();
+    auto& curve = model.curves[0];
+    curve.name = "CPU_Usage";
+    curve.nameSet = true;
+    striptool::MainWindow window(model);
+    window.startAcquisition();
+    QTRY_VERIFY(window.model().curves[0].unitsDiscovered);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("same.stp"));
+    curve.maximumSet = true;
+    curve.maximum = 75;
+    QVERIFY(striptool::FileWorkflow::save(std::filesystem::u8path(path.toStdString()), model));
+    QVERIFY(window.openConfiguration(path));
+    QCOMPARE(window.model().curves[0].units, std::string("percent"));
+    QCOMPARE(window.plotWidget()->model().curves[0].minimum, 0.0);
+    QCOMPARE(window.model().curves[0].maximum, 75.0);
+    QCOMPARE(window.controlsWindow()->findChild<QSpinBox*>(
+                 QStringLiteral("curvePrecision0"))->value(), 2);
+  }
+  void replacingChannelDropsOnlyDiscoveredMetadata() {
+    auto model = striptool::makeDefaultModel();
+    auto& curve = model.curves[0];
+    curve.name = "test:old";
+    curve.nameSet = true;
+    curve.comment = "Old channel";
+    curve.commentDiscovered = true;
+    curve.units = "V";
+    curve.unitsDiscovered = true;
+    curve.maximum = 50;
+    curve.maximumDiscovered = true;
+    curve.minimum = -10;
+    curve.minimumSet = true;
+    striptool::ControlsWindow controls(&model);
+    auto* name = controls.findChild<QLineEdit*>(QStringLiteral("curveName0"));
+    name->setText(QStringLiteral("test:new"));
+    controls.findChild<QSpinBox*>(QStringLiteral("curvePrecision0"))->setValue(6);
+    controls.findChild<QPushButton*>(QStringLiteral("curveModify0"))->click();
+    QCOMPARE(curve.name, std::string("test:new"));
+    QVERIFY(!curve.unitsDiscovered && !curve.maximumDiscovered && !curve.commentDiscovered);
+    QCOMPARE(curve.units, striptool::CurveConfiguration{}.units);
+    QCOMPARE(curve.maximum, striptool::CurveConfiguration{}.maximum);
+    QVERIFY(curve.comment.empty() && name->toolTip().isEmpty());
+    QCOMPARE(curve.minimum, -10.0);
+    QVERIFY(curve.minimumSet && curve.precisionSet);
+    QCOMPARE(curve.precision, 6);
+  }
   void connectButtonKeepsUntouchedLimitsAutomatic() {
     striptool::MainWindow window;
     window.startAcquisition();
@@ -1437,6 +1529,82 @@ private slots:
         ->setText(QStringLiteral("CPU_Usage"));
     controls->findChild<QPushButton*>(QStringLiteral("connectButton"))->click();
     QCOMPARE(recording->requests.size(), std::size_t{2});
+  }
+  void historicalSelectionDoesNotFetchThroughToday() {
+    using namespace std::chrono;
+    striptool::MainWindow window;
+    auto provider = std::make_unique<RecordingHistoryProvider>();
+    auto* recording = provider.get();
+    window.setHistoryProvider(std::move(provider));
+    window.startAcquisition();
+    QVERIFY(window.controlsWindow()->addPvs({QStringLiteral("test:selection")}));
+    QCOMPARE(recording->requests.size(), std::size_t{1});
+    const auto initial = recording->requests.front();
+    recording->succeed(initial.id, initial.channel, {});
+
+    const auto start = system_clock::from_time_t(1000000000);
+    const striptool::TimeRange range{start, start + minutes(10)};
+    QTimer::singleShot(0, &window, [range] {
+      if (auto* dialog = qobject_cast<striptool::HistoryDialog*>(
+              QApplication::activeModalWidget())) {
+        dialog->setRange(range);
+        dialog->accept();
+      }
+    });
+    window.findChild<QAction*>(QStringLiteral("historyAction"))->trigger();
+    QCOMPARE(recording->requests.size(), std::size_t{2});
+    const auto requested = recording->requests.back();
+    QCOMPARE(requested.range.start, range.start);
+    QCOMPARE(requested.range.end, range.end);
+    recording->succeed(requested.id, requested.channel, {{start, 12.0}});
+    QTest::qWait(700);
+    QCOMPARE(recording->requests.size(), std::size_t{2});
+
+    // Extending either edge retrieves just the newly visible part.
+    const auto earlier = start - minutes(5);
+    window.plotWidget()->setVisibleTimeRange({earlier, range.end});
+    QTRY_COMPARE(recording->requests.size(), std::size_t{3});
+    const auto left = recording->requests.back();
+    QCOMPARE(left.range.start, earlier);
+    QCOMPARE(left.range.end, start);
+    recording->succeed(left.id, left.channel, {});
+    const auto later = range.end + minutes(2);
+    window.plotWidget()->setVisibleTimeRange({earlier, later});
+    QTRY_COMPARE(recording->requests.size(), std::size_t{4});
+    QCOMPARE(recording->requests.back().range.start, range.end);
+    QCOMPARE(recording->requests.back().range.end, later);
+    const auto right = recording->requests.back();
+    recording->succeed(right.id, right.channel, {});
+
+    // A pan to another detached window must not fetch the intervening years.
+    const striptool::TimeRange next{later + hours(1), later + hours(2)};
+    window.plotWidget()->setVisibleTimeRange(next);
+    QTRY_COMPARE(recording->requests.size(), std::size_t{5});
+    QCOMPARE(recording->requests.back().range.start, next.start);
+    QCOMPARE(recording->requests.back().range.end, next.end);
+  }
+  void clearDataCancelsPendingHistory() {
+    striptool::MainWindow window;
+    auto provider = std::make_unique<RecordingHistoryProvider>();
+    auto* recording = provider.get();
+    window.setHistoryProvider(std::move(provider));
+    window.startAcquisition();
+    QVERIFY(window.controlsWindow()->addPvs({QStringLiteral("test:clear")}));
+    QCOMPARE(recording->requests.size(), std::size_t{1});
+    const auto pending = recording->requests.front();
+    auto* clear = window.findChild<QAction*>(QStringLiteral("clearDataAction"));
+    QVERIFY(clear);
+    clear->trigger();
+    recording->succeed(pending.id, pending.channel, {{pending.range.start, 5.0}});
+    QVERIFY(window.plotWidget()->curveSamples(0).empty());
+    QCOMPARE(recording->cancelled.size(), std::size_t{1});
+    QCOMPARE(recording->cancelled.front(), pending.id);
+    QTest::qWait(700);  // Let the delayed view-extension check run.
+    QCOMPARE(recording->requests.size(), std::size_t{1});
+    window.plotWidget()->zoom(2.0);
+    QTRY_COMPARE(recording->requests.size(), std::size_t{2});
+    window.stopAcquisition();
+    QCOMPARE(recording->cancelled.back(), recording->requests.back().id);
   }
   void zoomingOutExtendsArchivedHistory() {
     striptool::MainWindow window;
@@ -2238,6 +2406,19 @@ private slots:
       QCOMPARE(selected.back().timestamp, samples.back().timestamp);
     }
   }
+  void largeFiniteSpanKeepsIntermediateTicksFinite() {
+    auto model = striptool::makeDefaultModel();
+    model.curves[0].nameSet = true;
+    model.curves[0].minimum = 0;
+    model.curves[0].maximum = std::numeric_limits<double>::max();
+    striptool::PlotWidget plot;
+    plot.setModel(model);
+    const auto labels = plot.yAxisLabels(0, 5);
+    QCOMPARE(labels.size(), 6);
+    for (const auto& label : labels)
+      QVERIFY2(!label.contains(QStringLiteral("inf"), Qt::CaseInsensitive), qPrintable(label));
+    QCOMPARE(labels.last(), QStringLiteral("0"));
+  }
   void extremeFiniteSamplesKeepRangesAndLabelsFinite() {
     auto model = striptool::makeDefaultModel();
     model.curves[0].nameSet = true;
@@ -2779,6 +2960,24 @@ private slots:
     QCOMPARE(QString::fromStdString(roundTripped.curves[0].name),
              QStringLiteral("test:known:curve"));
     QCOMPARE(roundTripped.unknownFields.size(), std::size_t{4});
+  }
+  void configurationRejectsControlCharactersInNames() {
+    for (char invalid : {'\0', '\x01', '\x7f'}) {
+      const auto name = std::string("test") + invalid + "pv";
+      auto model = striptool::makeDefaultModel();
+      model.title = "unchanged";
+      for (const char* header : {"StripConfig 1.2\nStrip.Curve.0.Name ", "CHANNEL "}) {
+        std::istringstream input(header + name + "\n");
+        QVERIFY(!striptool::readConfiguration(input, model).success);
+        QVERIFY(!model.curves[0].nameSet);
+        QCOMPARE(model.title, std::string("unchanged"));
+      }
+      model.curves[0].name = name;
+      model.curves[0].nameSet = true;
+      std::ostringstream output;
+      QVERIFY(!striptool::writeConfiguration(output, model));
+      QVERIFY(output.str().empty());
+    }
   }
   void rejectsMalformedInputTransactionally() {
     auto model = striptool::makeDefaultModel();
@@ -3506,6 +3705,17 @@ private slots:
     }));
     QVERIFY(selected.size() <= std::size_t{5});
   }
+  void traceKeepsSeparateGapsWithinOnePixel() {
+    using namespace std::chrono;
+    const auto base = system_clock::time_point{};
+    const std::vector<striptool::Sample> samples{
+        {base, 1}, {base + seconds(1), 0, 0, 0, false}, {base + seconds(2), 4},
+        {base + seconds(3), 0, 0, 0, false}, {base + seconds(4), 2}};
+    const auto trace = striptool::selectTraceSamples(
+        samples, base, base + seconds(5), seconds(10));
+    QCOMPARE(trace.size(), samples.size());
+    QVERIFY(!trace[1].plotable && !trace[3].plotable);
+  }
   void traceSelectionIsStableAsViewScrolls() {
     using std::chrono::hours;
     using std::chrono::seconds;
@@ -3553,6 +3763,41 @@ private slots:
       QVERIFY2(between(trace, from, to) == between(reference, from, to),
                "Scrolling the view changed the trace away from its edges");
     }
+  }
+  void outageBeforeFirstReadingEndsArchivedHold() {
+    using striptool::ConnectionState;
+    FakeChannelProvider provider;
+    striptool::AcquisitionManager acquisition(&provider);
+    const auto id = acquisition.addChannel(QStringLiteral("test:early-outage"));
+    provider.publishConnection(id, ConnectionState::Connecting);
+    provider.publishConnection(id, ConnectionState::Connected);
+    QVERIFY(acquisition.buffer(id)->empty());
+    const auto archived = std::chrono::system_clock::now() - std::chrono::minutes(1);
+    provider.publishConnection(id, ConnectionState::Error);
+    provider.publishConnection(id, ConnectionState::Disconnected);
+    const auto joined = striptool::joinHistoricalAndLive(
+        {{archived, 12.0}}, acquisition.buffer(id)->samples());
+    QCOMPARE(joined.size(), std::size_t{2});
+    QVERIFY(!joined.back().plotable);
+    QVERIFY(!acquisition.metadata(id).lastUpdate);
+  }
+  void lateMetadataDoesNotReconnectAnOfflineChannel() {
+    using striptool::ConnectionState;
+    FakeChannelProvider provider;
+    striptool::AcquisitionManager acquisition(&provider);
+    const auto id = acquisition.addChannel(QStringLiteral("test:late"));
+    provider.publishConnection(id, ConnectionState::Connected);
+    provider.publishConnection(id, ConnectionState::Disconnected);
+    striptool::ChannelMetadata metadata;
+    metadata.connection = ConnectionState::Connected;
+    metadata.units = "A";
+    provider.publishMetadata(id, metadata);
+    QCOMPARE(acquisition.metadata(id).connection, ConnectionState::Disconnected);
+    QSignalSpy changes(&acquisition, &striptool::AcquisitionManager::channelMetadataChanged);
+    provider.publishConnection(id, ConnectionState::Connected);
+    QCOMPARE(changes.count(), 1);
+    QCOMPARE(qvariant_cast<striptool::ChannelMetadata>(changes.first().at(1)).connection,
+             ConnectionState::Connected);
   }
   void acquisitionTracksReconnectMetadataAndTimestamps() {
     FakeChannelProvider provider;
@@ -3776,6 +4021,15 @@ private slots:
     const auto sample = qvariant_cast<striptool::Sample>(samples.last().at(1));
     QVERIFY2(sample.value < 50.0, "Sleeping must not count as process CPU time");
     provider.disconnectChannel(id);
+  }
+  void liveReadingSupersedesAllArchiveDuplicates() {
+    const auto t = std::chrono::system_clock::time_point{};
+    const std::vector<striptool::Sample> archive{{t, 1}, {t, 2}, {t, 3}};
+    const std::vector<striptool::Sample> live{{t, 0, 0, 0, false}, {t, 4}};
+    const auto joined = striptool::joinHistoricalAndLive(archive, live);
+    QCOMPARE(joined.size(), live.size());
+    QVERIFY(!joined.front().plotable);
+    QCOMPARE(joined.back().value, 4.0);
   }
   void plotDataSelectionAndHistoryJoinAreToolkitNeutral() {
     const auto base = std::chrono::system_clock::time_point{};

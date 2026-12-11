@@ -274,10 +274,22 @@ void ChannelAccessProvider::post(Update u) {
   if (inbox_->closing || found == inbox_->latest.end()) return;
   auto& latest = found.value();
   switch (u.kind) {
-  case Update::Connection: latest.connection = u.connection; latest.message = u.text; break;
+  case Update::Connection:
+    latest.connection = u.connection;
+    latest.message = u.text;
+    // Recovery after a reconnect must wait for a reading from that connection.
+    if (u.connection != ConnectionState::Connected && u.connection != ConnectionState::Stale)
+      latest.sample.reset();
+    break;
   case Update::Metadata: latest.metadata = u.metadata; break;
   case Update::Description: latest.description = u.text; break;
-  case Update::Value: latest.sample = u.sample; break;
+  case Update::Value:
+    latest.sample = u.sample;
+    if (latest.connection == ConnectionState::Error && u.sample.plotable) {
+      latest.connection = ConnectionState::Connected;
+      latest.message = QStringLiteral("Connected");
+    }
+    break;
   }
   const auto bytes = u.bytes();
   if (!inbox_->overflow && (inbox_->updates.size() >= kMaximumPendingUpdates ||
@@ -326,7 +338,7 @@ void ChannelAccessProvider::drain() {
     emit dataLoss(id, tr("CA update buffer overflow; observations lost"));
     if (!guard) return;
     if (active_.contains(id) && state.connection) {
-      emit connectionChanged(id, *state.connection, state.message);
+      emit connectionChanged(id, *state.connection, state.message, state.gap);
       if (!guard) return;
     }
     if (active_.contains(id) && state.metadata) {
@@ -348,7 +360,7 @@ void ChannelAccessProvider::drain() {
   for (const auto& u : updates) {
     if (!active_.contains(u.id)) continue;
     switch (u.kind) {
-    case Update::Connection: emit connectionChanged(u.id, u.connection, u.text); break;
+    case Update::Connection: emit connectionChanged(u.id, u.connection, u.text, u.time); break;
     case Update::Metadata: emit metadataChanged(u.id, u.metadata); break;
     case Update::Description: emit descriptionReceived(u.id, u.text); break;
     case Update::Value: emit sampleReceived(u.id, u.sample); break;

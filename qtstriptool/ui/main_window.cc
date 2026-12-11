@@ -361,7 +361,14 @@ MainWindow::MainWindow(StripToolModel model, QWidget* parent)
   connect(replotAction, &QAction::triggered, plotWidget_, &PlotWidget::replot);
   connect(historyAction, &QAction::triggered, this, &MainWindow::requestHistory);
   connect(clearAction, &QAction::triggered, this, [this] {
+    cancelHistoryRequests();
     plotWidget_->clearSamples();
+    // The view reset schedules an extension check. Leave the cleared span
+    // empty, even if the startup backfill was still pending.
+    const auto start = plotWidget_->visibleTimeRange().start;
+    for (auto& coverage : historyCoverage_)
+      if (coverage && coverage->liveStart > start)
+        coverage->include({start, coverage->liveStart});
     refreshedGenerations_.fill(0);
     if (channelAcquisition_) channelAcquisition_->clearSamples();
     if (cpuAcquisition_) cpuAcquisition_->clearSamples();
@@ -374,6 +381,7 @@ MainWindow::MainWindow(StripToolModel model, QWidget* parent)
       const auto& old = plotWidget_->model().curves[i];
       const auto& next = model_.curves[i];
       if (old.nameSet != next.nameSet || old.name != next.name) {
+        cancelHistoryRequests(i);
         plotWidget_->clearCurveSamples(i);
         refreshedGenerations_[i] = 0;
       }
@@ -474,20 +482,46 @@ MainWindow::MainWindow(StripToolModel model, QWidget* parent)
 
 MainWindow::~MainWindow() = default;
 
+void MainWindow::HistoryCoverage::include(TimeRange range) {
+  if (selection && range.end >= selection->start && range.start <= selection->end) {
+    range.start = std::min(range.start, selection->start);
+    range.end = std::max(range.end, selection->end);
+    selection.reset();
+  }
+  if (range.end >= liveStart) liveStart = std::min(liveStart, range.start);
+  else selection = range;
+}
+
+std::optional<TimeRange> MainWindow::HistoryCoverage::extension(TimeRange view) const {
+  // A historical selection may be years away from live data. Extend its
+  // edges independently without fetching the intervening years.
+  const auto minimum = std::chrono::seconds(1);
+  if (selection && view.end < liveStart &&
+      (view.end < selection->start || view.start > selection->end)) {
+    if (view.end - view.start >= minimum) return view;
+  } else if (selection && view.start <= selection->end) {
+    if (selection->start - view.start >= minimum)
+      return TimeRange{view.start, selection->start};
+    const auto end = std::min(view.end, liveStart);
+    if (end - selection->end >= minimum) return TimeRange{selection->end, end};
+  } else if (liveStart - view.start >= minimum) {
+    return TimeRange{view.start, liveStart};
+  }
+  return std::nullopt;
+}
+
 void MainWindow::setHistoryProvider(std::unique_ptr<HistoryProvider> provider) {
   cancelHistoryRequests();
   historyProvider_ = std::move(provider);
   if (!historyProvider_) historyProvider_ = std::make_unique<NoHistoryProvider>();
-  // A finished request extends coverage when it reaches the covered span.
-  // Failures count too, so an unarchived PV is not requested again for the
+  // Count failures too so an unarchived PV is not requested again for the
   // same span on every zoom.
   const auto finish = [this](HistoryRequestId id) -> std::optional<std::size_t> {
     const TimeRange range = historyRanges_.take(id);
     if (!historyRequests_.contains(id)) return std::nullopt;
     const std::size_t curve = historyRequests_.take(id);
     auto& coverage = historyCoverage_[curve];
-    if (coverage && range.end >= *coverage && range.start < *coverage)
-      coverage = range.start;
+    if (coverage) coverage->include(range);
     historyExtensionTimer_->start();
     return curve;
   };
@@ -504,6 +538,8 @@ void MainWindow::setHistoryProvider(std::unique_ptr<HistoryProvider> provider) {
           [this, finish](HistoryRequestId id, const QString& message) {
             const bool automatic = automaticHistoryRequests_.remove(id);
             if (!finish(id) || automatic) return;
+            if (statusBar()->currentMessage() == tr("Retrieving historical samples…"))
+              statusBar()->clearMessage();
             QMessageBox::information(this, tr("History Unavailable"), message);
           });
 }
@@ -523,6 +559,9 @@ void MainWindow::cancelHistoryRequests(std::optional<std::size_t> curve) {
     historyRanges_.remove(it.key());
     historyProvider_->cancel(it.key());
   }
+  if (historyRequests_.size() == automaticHistoryRequests_.size() &&
+      statusBar()->currentMessage() == tr("Retrieving historical samples…"))
+    statusBar()->clearMessage();
 }
 
 void MainWindow::requestRecentHistory(std::size_t curve,
@@ -532,7 +571,7 @@ void MainWindow::requestRecentHistory(std::size_t curve,
   if (!historyProvider_ || channel.empty() || channel == "CPU_Usage") return;
   // Live samples cover the curve from now on; the archive fills in before it.
   const auto end = std::chrono::system_clock::now();
-  historyCoverage_[curve] = end;
+  historyCoverage_[curve] = HistoryCoverage{end, std::nullopt};
   requestAutomaticHistory(
       curve, {end - std::chrono::seconds(model_.timing.timespanSeconds), end});
 }
@@ -547,16 +586,16 @@ void MainWindow::requestAutomaticHistory(std::size_t curve, TimeRange range) {
 
 void MainWindow::extendHistoryToView() {
   if (!historyProvider_) return;
-  const auto start = plotWidget_->visibleTimeRange().start;
+  const auto view = plotWidget_->visibleTimeRange();
   QSet<std::size_t> pending;
   for (const std::size_t curve : historyRequests_) pending.insert(curve);
   for (std::size_t i = 0; i < historyCoverage_.size(); ++i) {
     const auto& coverage = historyCoverage_[i];
     // One request per curve at a time; a completed request restarts the
     // check, so a view zoomed out meanwhile is still filled.
-    if (!coverage || pending.contains(i) ||
-        *coverage - start < std::chrono::seconds(1)) continue;
-    requestAutomaticHistory(i, {start, *coverage});
+    if (!coverage || pending.contains(i)) continue;
+    if (const auto missing = coverage->extension(view))
+      requestAutomaticHistory(i, *missing);
   }
 }
 
@@ -574,8 +613,15 @@ void MainWindow::applyModel() {
   if (cpuAcquisition_) cpuAcquisition_->clearSamples();
   // Retained channels restart with live data only; refill their history.
   const auto now = std::chrono::system_clock::now();
-  for (auto& coverage : historyCoverage_)
-    if (coverage) coverage = now;
+  for (std::size_t i = 0; i < channelIds_.size(); ++i) {
+    if (historyCoverage_[i]) historyCoverage_[i] = HistoryCoverage{now, std::nullopt};
+    // The retained subscription need not send another metadata callback.
+    auto& curve = model_.curves[i];
+    if (!channelIds_[i] || !curve.nameSet || acquiredNames_[i] != curve.name) continue;
+    const auto* acquisition = localChannels_[i] ? cpuAcquisition_.get()
+                                                : channelAcquisition_.get();
+    curve.applyMetadata(acquisition->metadata(channelIds_[i]));
+  }
   plotWidget_->setModel(model_);
   plotWidget_->resetView();
   controlsWindow_->reloadFromModel();
@@ -730,49 +776,7 @@ void MainWindow::startAcquisition() {
     for (std::size_t i = 0; i < channelIds_.size(); ++i) {
       if (channelIds_[i] != id || localChannels_[i] != local) continue;
       controlsWindow_->setChannelMetadata(i, metadata);
-      if (metadata.connection != ConnectionState::Connected ||
-          (metadata.units.empty() && metadata.description.empty() &&
-           !metadata.displayMinimum &&
-           !metadata.displayMaximum)) break;
-      auto& curve = model_.curves[i];
-      bool changed = false;
-      if (!metadata.description.empty()) {
-        curve.commentDiscovered = true;
-        if (!curve.commentSet && curve.comment != metadata.description) {
-          curve.comment = metadata.description;
-          changed = true;
-        }
-      }
-      if (!metadata.units.empty()) {
-        curve.unitsDiscovered = true;
-        if (!curve.unitsSet && curve.units != metadata.units) {
-          curve.units = metadata.units;
-          changed = true;
-        }
-      }
-      if (!metadata.units.empty() || metadata.displayMinimum || metadata.displayMaximum) {
-        curve.precisionDiscovered = true;
-        const int precision = std::clamp(metadata.precision, 0, 20);
-        if (!curve.precisionSet && curve.precision != precision) {
-          curve.precision = precision;
-          changed = true;
-        }
-      }
-      if (metadata.displayMinimum) {
-        curve.minimumDiscovered = true;
-        if (!curve.minimumSet && curve.minimum != *metadata.displayMinimum) {
-          curve.minimum = *metadata.displayMinimum;
-          changed = true;
-        }
-      }
-      if (metadata.displayMaximum) {
-        curve.maximumDiscovered = true;
-        if (!curve.maximumSet && curve.maximum != *metadata.displayMaximum) {
-          curve.maximum = *metadata.displayMaximum;
-          changed = true;
-        }
-      }
-      if (changed) {
+      if (model_.curves[i].applyMetadata(metadata)) {
         plotWidget_->setModel(model_);
         controlsWindow_->refreshCurveMetadata(i);
       }
@@ -825,6 +829,8 @@ void MainWindow::startAcquisition() {
 }
 
 void MainWindow::stopAcquisition() {
+  cancelHistoryRequests();
+  historyExtensionTimer_->stop();
   for (std::size_t i = 0; i < channelIds_.size(); ++i)
     if (channelIds_[i]) controlsWindow_->setChannelMetadata(i, {});
   channelAcquisition_.reset();
@@ -850,7 +856,6 @@ void MainWindow::restartAcquisition() {
   for (std::size_t i = 0; i < acquiredNames_.size(); ++i) {
     const std::string name = model_.curves[i].nameSet ? model_.curves[i].name : "";
     if (acquiredNames_[i] == name) continue;
-    cancelHistoryRequests(i);
     historyCoverage_[i].reset();
     if (channelIds_[i]) {
       auto* oldAcquisition = localChannels_[i] ? cpuAcquisition_.get()

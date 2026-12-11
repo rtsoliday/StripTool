@@ -16,12 +16,12 @@ AcquisitionManager::AcquisitionManager(ChannelProvider* provider, QObject* paren
           [this](ChannelId id, const Sample& sample) {
             if (auto state = channels_.value(id)) {
               state->buffer.append(sample);
+              if (!sample.plotable) return;  // A gap is not a fresh observation.
               state->lastReceived = std::chrono::steady_clock::now();
               state->metadata.lastUpdate = sample.timestamp;
               // A value after a failed read (e.g. read access restored) ends Error.
               if (state->metadata.connection == ConnectionState::Stale ||
-                  (state->metadata.connection == ConnectionState::Error &&
-                   sample.plotable)) {
+                  state->metadata.connection == ConnectionState::Error) {
                 state->metadata.connection = ConnectionState::Connected;
                 state->metadata.statusMessage = "Connected";
                 emit channelMetadataChanged(id, state->metadata);
@@ -29,20 +29,22 @@ AcquisitionManager::AcquisitionManager(ChannelProvider* provider, QObject* paren
             }
           });
   connect(provider_, &ChannelProvider::connectionChanged, this,
-          [this](ChannelId id, ConnectionState connection, const QString& message) {
+          [this](ChannelId id, ConnectionState connection, const QString& message,
+                 std::chrono::system_clock::time_point when) {
             if (auto state = channels_.value(id)) {
-              // Break the trace unless the latest sample already does.
-              const auto latest = state->buffer.latest();
               if (connection != ConnectionState::Connected &&
-                  connection != ConnectionState::Stale && latest &&
-                  latest->plotable)
-                state->buffer.append({std::chrono::system_clock::now(), 0.0,
-                                      0, 0, false});
+                  connection != ConnectionState::Stale) {
+                // A queued reconnect may already have a newer reading waiting.
+                // Place the break at the provider event, before that reading.
+                const auto latest = state->buffer.latest();
+                // An archive value can be held even before the first live
+                // reading. Initial Connecting alone is not an outage.
+                if (latest ? latest->plotable : connection != ConnectionState::Connecting)
+                  state->buffer.append({when, 0.0, 0, 0, false});
+                state->lastReceived = {};
+              }
               state->metadata.connection = connection;
               state->metadata.statusMessage = message.toStdString();
-              if (connection == ConnectionState::Disconnected ||
-                  connection == ConnectionState::Connecting ||
-                  connection == ConnectionState::Error)
               emit channelMetadataChanged(id, state->metadata);
             }
           });
@@ -51,6 +53,8 @@ AcquisitionManager::AcquisitionManager(ChannelProvider* provider, QObject* paren
             if (auto state = channels_.value(id)) {
               const auto previous = state->metadata;
               state->metadata = metadata;
+              // A delayed control reply is not a connection transition.
+              state->metadata.connection = previous.connection;
               state->metadata.description = state->metadata.description.empty()
                                                 ? state->description
                                                 : state->metadata.description;

@@ -86,6 +86,9 @@ struct CurveConfiguration {
   bool precisionDiscovered = false;
   bool minimumDiscovered = false;
   bool maximumDiscovered = false;
+
+  bool applyMetadata(const ChannelMetadata& metadata);
+  void clearDiscoveredMetadata();
 };
 
 struct TimingConfiguration {

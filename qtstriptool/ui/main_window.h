@@ -69,10 +69,15 @@ private:
   QHash<quint64, std::size_t> historyRequests_;
   QSet<quint64> automaticHistoryRequests_;
   QHash<quint64, TimeRange> historyRanges_;
-  // Earliest time from which each archived curve has history or live data.
-  // Zooming or panning before it requests the missing span from the archive.
-  std::array<std::optional<std::chrono::system_clock::time_point>, kMaximumCurves>
-      historyCoverage_{};
+  // Keep the most recent separate historical selection distinct from the
+  // continuous span ending at the live data. Both have bounded storage.
+  struct HistoryCoverage {
+    std::chrono::system_clock::time_point liveStart;
+    std::optional<TimeRange> selection;
+    void include(TimeRange range);
+    std::optional<TimeRange> extension(TimeRange view) const;
+  };
+  std::array<std::optional<HistoryCoverage>, kMaximumCurves> historyCoverage_{};
   QTimer* historyExtensionTimer_ = nullptr;
   bool acquisitionRunning_ = false;
 };

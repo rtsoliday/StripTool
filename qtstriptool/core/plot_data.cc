@@ -70,22 +70,34 @@ std::vector<Sample> selectTraceSamples(
     // Compare bucket indices rather than constructing the upper boundary:
     // that boundary can overflow for the last representable clock bucket.
     const auto bucketIndex = bucketOf(bucketStart->timestamp);
-    auto minimum = last, maximum = last, gap = last, bucketEnd = bucketStart;
+    auto minimum = last, maximum = last, bucketEnd = bucketStart;
+    bool hasGap = false;
     for (; bucketEnd != last && bucketOf(bucketEnd->timestamp) == bucketIndex; ++bucketEnd) {
       if (!plotable(*bucketEnd)) {
-        if (gap == last) gap = bucketEnd;
+        hasGap = true;
         continue;
       }
       if (minimum == last || bucketEnd->value < minimum->value) minimum = bucketEnd;
       if (maximum == last || bucketEnd->value > maximum->value) maximum = bucketEnd;
     }
-    std::array<std::vector<Sample>::const_iterator, 5> kept{};
+    std::array<std::vector<Sample>::const_iterator, 4> kept{};
     std::size_t count = 0;
-    for (const auto it : {bucketStart, minimum, maximum, gap, std::prev(bucketEnd)})
+    for (const auto it : {bucketStart, minimum, maximum, std::prev(bucketEnd)})
       if (it != last) kept[count++] = it;
     std::sort(kept.begin(), kept.begin() + count);
     const auto keptEnd = std::unique(kept.begin(), kept.begin() + count);
+    auto previous = bucketStart;
     for (auto it = kept.begin(); it != keptEnd; ++it) {
+      // A pixel may contain several outages. Keep a break after each
+      // retained reading that would otherwise be held across an outage.
+      if (hasGap && previous != *it && plotable(*previous)) {
+        const auto gap = std::find_if_not(std::next(previous), *it, plotable);
+        if (gap != *it) {
+          result.push_back(*gap);
+          result.back().plotable = false;
+        }
+      }
+      previous = *it;
       Sample sample = **it;
       sample.plotable = plotable(sample);
       result.push_back(sample);
@@ -170,10 +182,8 @@ std::vector<Sample> joinHistoricalAndLive(const std::vector<Sample>& historical,
       result.push_back(historical[h++]);
     else if (live[l].timestamp < historical[h].timestamp)
       result.push_back(live[l++]);
-    else {
-      result.push_back(live[l++]);
-      ++h;
-    }
+    else
+      ++h;  // Skip every archived duplicate before emitting the live updates.
   }
   return result;
 }

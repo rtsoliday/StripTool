@@ -219,6 +219,9 @@ CORE_TESTS = metadataIsConfigured defaultsAreToolkitNeutral \
              traceSelectionHandlesClockLimits \
              logDecimationKeepsNonPositiveGap \
              acquisitionTracksReconnectMetadataAndTimestamps \
+             lateMetadataDoesNotReconnectAnOfflineChannel outageBeforeFirstReadingEndsArchivedHold \
+             traceKeepsSeparateGapsWithinOnePixel liveReadingSupersedesAllArchiveDuplicates \
+             largeFiniteSpanKeepsIntermediateTicksFinite \
              nonFiniteDisplayLimitsFallBackToFiniteRange \
              acquisitionShutdownDisconnectsActiveChannels \
              samplingAndRefreshCadencesRemainIndependent staleStatusKeepsUnchangedValuePlotable \
@@ -264,7 +267,7 @@ CONFIG_TESTS = readsCanonicalFixture derivesSamplesWhenOmitted readsLegacyFixtur
                configurationSavesLineBreaksAsSpaces \
                configurationPreservesLongUnknownKeys \
                clampsTimespanToControlsRange \
-               readsConfigurationWithUtf8Bom
+               readsConfigurationWithUtf8Bom configurationRejectsControlCharactersInNames
 UI_TESTS = mainWindowHasStableScaffold controlsWindowEditsTheSharedModel \
            typedTimingValuesApplyOnceWhenEntered \
            helpTopicsSearchAndWindowReuse aboutDialogCreditsAndHelpHandoff \
@@ -291,7 +294,10 @@ UI_TESTS = mainWindowHasStableScaffold controlsWindowEditsTheSharedModel \
            connectButtonKeepsUntouchedLimitsAutomatic \
            addingPvSilentlyBackfillsFiveMinutesFromArchiver \
            automaticHistoryUsesConfiguredWindow \
-           zoomingOutExtendsArchivedHistory \
+           zoomingOutExtendsArchivedHistory clearDataCancelsPendingHistory \
+           historicalSelectionDoesNotFetchThroughToday \
+           reloadingSameChannelRestoresDiscoveredMetadata \
+           replacingChannelDropsOnlyDiscoveredMetadata \
            resetViewUsesProviderLimitsWithoutManualEdits \
            newCurveInheritsGlobalConfiguredLimitMode \
            addingCurveKeepsExistingAcquisitionHistory \
@@ -335,6 +341,7 @@ PERFORMANCE_TESTS = performanceTenCurveBufferAndLargeRender \
                     performanceWindowStartupAndShutdown
 
 MEMORY_TESTS = caInboxPreservesOrderedSamples caInboxOverflow caInboxByteLimitAndRetirement \
+               queuedReconnectKeepsGapBeforeNewReading overflowDoesNotReplayPreDisconnectValue \
                sampleStorageShrinksAndReleases boundedArchiveHistoryAndStorageRelease \
                archiveParserRejectsOversizedResponses archiveDownloadByteLimit \
                archiveAggregateBudgetCancellationAndTimeout archiveWorkerParsingAndSampleLimit

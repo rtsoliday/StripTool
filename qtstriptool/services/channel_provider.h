@@ -22,7 +22,9 @@ public:
 signals:
   void connectionChanged(striptool::ChannelId id,
                          striptool::ConnectionState state,
-                         const QString& message);
+                         const QString& message,
+                         std::chrono::system_clock::time_point when =
+                             std::chrono::system_clock::now());
   void metadataChanged(striptool::ChannelId id,
                        const striptool::ChannelMetadata& metadata);
   void descriptionReceived(striptool::ChannelId id, const QString& description);
@@ -32,6 +34,7 @@ signals:
 
 }  // namespace striptool
 
+Q_DECLARE_METATYPE(std::chrono::system_clock::time_point)
 Q_DECLARE_METATYPE(striptool::ConnectionState)
 Q_DECLARE_METATYPE(striptool::ChannelMetadata)
 Q_DECLARE_METATYPE(striptool::Sample)

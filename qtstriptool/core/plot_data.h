@@ -25,8 +25,8 @@ std::vector<Sample> selectSamples(
 // one pixel column. Buckets are aligned to multiples of bucketDuration since
 // the epoch, so a sample stays in the same bucket as the view scrolls and the
 // trace is stable between refreshes. Each bucket keeps its first and last
-// samples, its plotable extrema and its first unplotable sample, preserving
-// step levels, spikes and breaks to within one bucket.
+// samples and plotable extrema, plus the first break between each retained
+// pair. This preserves step levels, spikes and gaps in at most seven points.
 std::vector<Sample> selectTraceSamples(
     const std::vector<Sample>& samples,
     std::chrono::system_clock::time_point start,

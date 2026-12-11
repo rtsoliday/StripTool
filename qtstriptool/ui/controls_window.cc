@@ -20,7 +20,6 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSpinBox>
@@ -459,17 +458,17 @@ void ControlsWindow::applyCurve(std::size_t index) {
   const std::string oldName = curve.name;
   const bool wasActive = curve.nameSet;
   const QString name = row.name->text().trimmed();
-  if (name.contains(QRegularExpression(QStringLiteral("\\s")))) {
-    QMessageBox::warning(this, tr("Invalid Curve Name"),
-                         tr("A process variable name cannot contain whitespace."));
-    return;
-  }
   // The editor counts characters, but configuration files limit UTF-8 bytes.
   if (name.toUtf8().size() > int(kMaximumCurveNameLength)) {
     QMessageBox::warning(this, tr("Invalid Curve Name"),
                          tr("A process variable name must be at most %1 bytes long; "
                             "non-ASCII characters take more than one byte.")
                              .arg(static_cast<int>(kMaximumCurveNameLength)));
+    return;
+  }
+  if (!name.isEmpty() && droppedPvNames(name) != QStringList{name}) {
+    QMessageBox::warning(this, tr("Invalid Curve Name"),
+                         tr("A process variable name cannot contain whitespace or control characters."));
     return;
   }
   curve.name = name.toStdString();
@@ -485,9 +484,13 @@ void ControlsWindow::applyCurve(std::size_t index) {
   curveRows_[index].precisionEdited = false;
   curveRows_[index].minimumEdited = false;
   curveRows_[index].maximumEdited = false;
+  const bool replaced = wasActive != curve.nameSet || oldName != curve.name;
+  if (replaced) {
+    curve.clearDiscoveredMetadata();
+    reloadCurveRow(index);
+  }
   emit modelChanged();
-  if (wasActive != curve.nameSet || oldName != curve.name)
-    emit acquisitionConfigurationChanged();
+  if (replaced) emit acquisitionConfigurationChanged();
 }
 
 void ControlsWindow::removeCurve(std::size_t index) {

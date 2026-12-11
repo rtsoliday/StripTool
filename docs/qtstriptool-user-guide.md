@@ -71,15 +71,16 @@ brings it to the front.
 
 1. Enter a PV in the **PV** field and select **Connect**, or enter a name in an
    unused curve row. A PV name is limited to 63 bytes (a non-ASCII character
-   takes more than one byte) and cannot contain whitespace; **Connect** warns
-   about an invalid name and leaves it in the **PV** field for correction, and
-   **Modify** warns and leaves the curve unchanged.
+   takes more than one byte) and cannot contain whitespace or control
+   characters. **Connect** warns about an invalid name and leaves it in the
+   **PV** field for correction. **Modify** warns and leaves the curve unchanged.
 2. Set Plot, Linear or Log 10 scale, precision, minimum, maximum, and color.
 3. Select **Modify**, or press Return in that row's Name, Minimum, or Maximum
-   field, to apply row edits. The Plot box and the scale selector of an active
-   curve are the exceptions: they apply at once, without **Modify**. A hidden
-   curve keeps acquiring, and Log 10 is refused while an applied manual limit is
-   zero or negative. **Remove** frees the row and stops its acquisition.
+   field, to apply row edits. Changing the PV name clears metadata discovered
+   from the previous PV and keeps settings you entered or loaded from a file.
+   On an active curve, the Plot box and scale selector apply immediately.
+   Hidden curves keep acquiring data. Log 10 requires positive manual limits.
+   **Remove** frees the row and stops its acquisition.
 4. Use the Timing tab to set history length, bounded sample count, the local
    `CPU_Usage` sampling interval, and the independent display-refresh interval.
 5. Use Appearance for the graph title, graph colors, grid density, colored Y
@@ -193,8 +194,9 @@ samples, whichever is smaller. Further history is reduced across the loaded
 time span, preserving extrema and connection gaps within the point budget.
 An **Archive history reduced** notice in the status bar appears when this
 per-curve limit reduces a curve's archived samples; it does not report the
-Archiver's `lastSample` bins. **View > Clear Data** discards every curve's
-live and archived samples and returns the time axis to the History length with
+Archiver's `lastSample` bins. **View > Clear Data** cancels pending archive
+requests, discards every curve's live and archived samples, and returns the
+time axis to the History length with
 auto-scroll on; archived history that was already retrieved is not requested
 again automatically, so use **View > Historical Range** to reload it. Clearing
 data or removing a curve releases its sample storage and clears that curve's
@@ -235,7 +237,10 @@ still reported.
 Zooming out or panning to a time before the retrieved history extends it
 automatically. About half a second after the view settles, qtstriptool requests
 only the newly exposed span for each archived curve and joins it to the data
-already plotted. These requests are also silent. A span that failed is not
+already plotted. If you select a historical range that ends before the live
+history begins, qtstriptool tracks that selection separately. Extending the
+selection retrieves the newly visible data on either side, leaving the gap
+to the live window alone. These requests are also silent. A span that failed is not
 requested automatically again, even after the PV reconnects, until the curve is
 removed and added again or the configuration is reloaded with **File > Open**
 or **Open Recent**; changing a curve's PV name requests history for the new PV

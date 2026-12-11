@@ -85,7 +85,9 @@ QStringList axisLabels(const ValueRange& range, ScaleMode scale, int divisions) 
   for (int candidate = 4; candidate <= 17; ++candidate) {
     labels.clear();
     for (int tick = 0; tick <= divisions; ++tick) {
-      double plotted = std::isfinite(span) ? range.maximum - span * tick / divisions
+      // Scale by the fraction first so even a finite span near DBL_MAX
+      // cannot overflow when multiplied by the tick number.
+      double plotted = tick == divisions ? range.minimum
           : rangeValue(range, double(tick) / divisions);
       // A tick at a zero crossing can carry arithmetic residue such as 1e-17.
       const double zeroTolerance = std::isfinite(span) ? span * 1e-9
@@ -182,7 +184,7 @@ void PlotWidget::setCurveSamples(
     return left.timestamp < right.timestamp;
   };
   if (!std::is_sorted(samples.begin(), samples.end(), earlier))
-    std::sort(samples.begin(), samples.end(), earlier);
+    std::stable_sort(samples.begin(), samples.end(), earlier);
   liveSamples_[curve] = std::move(samples);
   firstEvicted_[curve] = firstEvicted;
   if (historicalSamples_[curve].empty()) {
@@ -272,9 +274,11 @@ void PlotWidget::joinHistoricalSamples(std::size_t curve,
   // During a drag the ranges are kept as they were before these samples.
   if (dragMode_ != DragMode::None) resolveAutoRanges();
   auto ordered = samples;
-  std::sort(ordered.begin(), ordered.end(), [](const auto& left, const auto& right) {
+  const auto earlier = [](const auto& left, const auto& right) {
     return left.timestamp < right.timestamp;
-  });
+  };
+  if (!std::is_sorted(ordered.begin(), ordered.end(), earlier))
+    std::stable_sort(ordered.begin(), ordered.end(), earlier);
   const auto maximum = std::min(kMaximumHistorySamples, kHistoryMemoryLimit / sizeof(Sample));
   const bool reduceIncoming = ordered.size() > maximum;
   if (reduceIncoming) ordered = decimateSamples(ordered, maximum);
